@@ -43,8 +43,20 @@
   var KEY='ion_hub_tab';
   function lsGet(){ try{ return localStorage.getItem(KEY); }catch(e){ return null; } }
   function lsSet(v){ try{ localStorage.setItem(KEY,v); }catch(e){} }
+  /* Botón atrás del celular: el contenedor lleva el historial y la pestaña activa retrocede */
+  var actual='ast', guardia=false;
+  window.ionArmar=function(){ if(guardia) return; try{ history.pushState({ion:1},'','#'+actual); guardia=true; }catch(e){} };
+  window.addEventListener('popstate',function(){
+    if(!guardia) return;
+    guardia=false;
+    try{ history.replaceState(history.state,'','#'+actual); }catch(e){}
+    var r=false;
+    try{ r=document.getElementById('fr_'+actual).contentWindow.ionAtras(); }catch(e){}
+    if(r==='sigue') window.ionArmar(); else if(!r) history.back();
+  });
   function go(t){
     if(!SRC[t]) t='ast';
+    actual=t;
     ['ast','obs'].forEach(function(k){
       var f=document.getElementById('fr_'+k), on=(k===t);
       if(on && !f.getAttribute('src')){
@@ -55,7 +67,7 @@
       document.getElementById('tab_'+k).classList.toggle('on',on);
     });
     lsSet(t);
-    try{ history.replaceState(null,'','#'+t); }catch(e){}
+    try{ history.replaceState(history.state,'','#'+t); }catch(e){}
   }
   (function(){
     var h=(location.hash||'').replace('#','');
