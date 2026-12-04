@@ -738,7 +738,10 @@ function comprimir(file,cb){
     cv.width=Math.round(img.width*s); cv.height=Math.round(img.height*s);
     cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
     URL.revokeObjectURL(img.src);
-    cb(cv.toDataURL('image/jpeg',0.72));
+    const foto=cv.toDataURL('image/jpeg',0.72);
+    BR.fotoNueva(foto);
+    cb(foto);
+    BR.tocar(0);
   };
   img.onerror=()=>toast('⚠ No se pudo leer la imagen');
   img.src=URL.createObjectURL(file);
@@ -1158,9 +1161,10 @@ function addMx(key){
      <button class="btn ghost" type="button" style="margin-top:8px">📷 Foto del EPP / trabajador</button>
      <input type="file" accept="image/*" capture="environment" hidden>`;
   document.getElementById('dmx_'+key).appendChild(d);
-  const row={el:d,n,gk,fotos:[]};
+  const row={el:d,n,gk,fotos:[],paint:null};
   const inp=d.querySelector('input[type=file]'), grid=d.querySelector('.mx-ph');
   const paint=()=>{ grid.innerHTML=row.fotos.map((x,i)=>`<div class="ph"><img src="${x}"><button type="button" data-i="${i}">✕</button></div>`).join(''); grid.querySelectorAll('button').forEach(b=>b.onclick=()=>{ row.fotos.splice(+b.dataset.i,1); paint(); }); };
+  row.paint=paint;
   d.querySelector(':scope > .btn.ghost:not(.ck-all)').onclick=()=>inp.click();
   inp.onchange=()=>{ const f=inp.files[0]; inp.value=''; if(f) comprimir(f,x=>{ row.fotos.push(x); paint(); toast('✓ Foto agregada'); }); };
   reg.rows.push(row);
@@ -1597,7 +1601,7 @@ async function finalizarDoc(m){
   if(!validarDoc(d)) return;
   if(d.email) LS.setItem('obs_email',d.email);
   const doc=buildPDFDoc(d);
-  const fecha=d.campos.fecha||new Date().toISOString().slice(0,10);
+  const fecha=d.campos.fecha||hoyLocal();
   const fn=fileName(def.codigo,fecha,d.campos.empresa||d.textareas.desc?.val||def.nombre);
   const cks=ckItems(d), empresa=d.campos.empresa||d.campos.mandante||'';
   pushRecord({
@@ -1621,12 +1625,13 @@ async function finalizarDoc(m){
     if(!MAIL_URL){ toast('Envío automático no configurado: usando Compartir'); await entregar(doc,fn,def.nombre+' — '+empresa,def.nombre+' ('+def.codigo+') · '+fecha,d.email,'share'); }
     else{
       if(btn){ btn.disabled=true; btn.textContent='⏳ Enviando...'; }
+      const bid=activeDocId, antes=BR.foto(bid);
       const r=await enviarCorreoSST(pdfBase64, fn, {
         tipo:def.nombre, codigo:def.codigo, empresa, proyecto:d.campos.proyecto||'', area:d.campos.area||'', fecha,
         resp:d.campos.resp||'', resumen:def.nombre+' · '+fecha,
         noCumple:cks.filter(i=>ckIsNC(i.est)).length, remitente:d.email||'' });
       if(btn){ btn.disabled=false; btn.textContent='✉ Enviar al equipo SST'; }
-      if(r.ok) toast('✓ Enviado por correo al equipo SST');
+      if(r.ok){ BR.enviado(bid,antes); toast('✓ Enviado por correo al equipo SST'); }
       else{ doc.save(fn); toast('⚠ No se pudo enviar ('+(r.error||'sin conexión')+'). El PDF se descargó: envíelo manualmente.'); }
     }
   }else{
@@ -1671,7 +1676,7 @@ function exportCSV(){
   });
   const blob=new Blob(["﻿"+rows.join('\r\n')],{type:'text/csv;charset=utf-8'});
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob); a.download='Observaciones_SST_'+new Date().toISOString().slice(0,10)+'.csv';
+  a.href=URL.createObjectURL(blob); a.download='Observaciones_SST_'+hoyLocal()+'.csv';
   document.body.appendChild(a); a.click();
   setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},2000);
   toast('✓ Planilla exportada ('+recs.length+' registros)');
@@ -1684,6 +1689,7 @@ function show(id){
   document.querySelector('nav.bottom').style.display = id==='docView'?'flex':'none';
   document.getElementById('btnHome').style.display = id==='homeView'?'none':'block';
   window.scrollTo({top:0});
+  if(id!=='homeView') armarAtras();
 }
 function goHome(){
   mode='home'; show('homeView');
@@ -1692,6 +1698,7 @@ function goHome(){
   const lc=document.getElementById('lstCount'); if(lc) lc.textContent=LSTS.length+' formatos: equipos, herramientas, vehículos, maquinaria, altura, instalaciones y emergencias';
   const mc=document.getElementById('maCount'); if(mc) mc.textContent=(MAS.length+1)+' formatos: '+MAS.length+' apartados y estación de emergencia ambiental';
   renderHistorial();
+  BR.ya(); BR.pintar();
 }
 function openListaMA(){
   mode='lista'; show('maView');
@@ -1724,17 +1731,358 @@ function renderLista(){
   });
   document.getElementById('lstItems').innerHTML=html||'<p class="sub">Sin resultados.</p>';
 }
-function openDoc(id){
+let docOrigen='homeView';
+async function openDoc(id){
+  await BR.listo;
+  const def=DOC_DEFS[id]; if(!def) return;
+  if(mode==='home') docOrigen='homeView';
+  else if(mode==='lista') docOrigen=document.getElementById('maView').style.display==='block'?'maView':'lstView';
+  const nuevo=activeDocId!==id || BR.fueEnviado(id);
+  if(nuevo) BR.ya();
   mode='doc'; show('docView');
-  const def=DOC_DEFS[id];
   document.getElementById('hdrTitle').textContent=def.nombre;
   document.getElementById('hdrSub').textContent=def.codigo+' · Rev. '+def.rev;
-  if(activeDocId!==id) buildDoc(id);
-  docStep(0);
+  if(nuevo){ buildDoc(id); BR.preparar(id); }
+  docStep(docCur);
+  BR.banner(id);
 }
 function navPrev(){ docStep(docCur-1); }
 function navNext(){ docStep(docCur+1); }
-function nuevoDoc(){ if(confirm('¿Limpiar el formulario para un nuevo documento? Los registros guardados se conservan.')) location.reload(); }
+function nuevoDoc(){ if(confirm('¿Limpiar el formulario para un nuevo documento? Los registros guardados se conservan.')){ const id=activeDocId; BR.descartar(id); BRCFG.reiniciar(id); } }
+
+/* ---- Borradores: qué se guarda en Observaciones y Check list ---- */
+const BRCFG={
+  app:'obs', zonas:'#docView',
+  activos:()=>activeDocId?[activeDocId]:[],
+  leer(id){
+    if(id!==activeDocId) return null;
+    const root=document.getElementById('docPages');
+    const v={}, c=[];
+    root.querySelectorAll('input[id],textarea[id]').forEach(e=>{ if(!['file','radio','checkbox'].includes(e.type)) v[e.id]=e.value; });
+    root.querySelectorAll('input[type=radio]:checked,input[type=checkbox]:checked').forEach(e=>{
+      if(!e.closest('.mx-card')) c.push([e.name||e.dataset.key||'', e.value]); });
+    const fotos={}; Object.keys(fotosStore).sort().forEach(k=>{ if(fotosStore[k].length) fotos[k]=[...fotosStore[k]]; });
+    const part={}; Object.entries(partRows).forEach(([k,reg])=>{
+      part[k]=reg.rows.map(r=>reg.campos.map(cm=>r.el.querySelector('.pf_'+cm.id)?.value||'')); });
+    const mx={}; Object.entries(mxRows).forEach(([k,reg])=>{
+      mx[k]=reg.rows.map(r=>({
+        f:reg.sec.campos.map(cm=>r.el.querySelector('.pf_'+cm.id)?.value||''),
+        e:reg.sec.items.map((it,ii)=>r.el.querySelector(`input[name="ck_mx${r.gk}_${ii}"]:checked`)?.value||''),
+        p:[...r.fotos]})); });
+    return {data:{v,c,fotos,part,mx}, paso:docCur};
+  },
+  aplicar(id,d){
+    const root=document.getElementById('docPages');
+    Object.entries(d.part||{}).forEach(([k,filas])=>{
+      const reg=partRows[k]; if(!reg) return;
+      while(reg.rows.length<filas.length) addPart(k);
+      while(reg.rows.length>filas.length) reg.rows[reg.rows.length-1].el.querySelector('.del').click();
+      filas.forEach((vals,i)=>reg.campos.forEach((cm,j)=>{ const e=reg.rows[i].el.querySelector('.pf_'+cm.id); if(e) e.value=vals[j]||''; }));
+    });
+    Object.entries(d.mx||{}).forEach(([k,filas])=>{
+      const reg=mxRows[k]; if(!reg) return;
+      while(reg.rows.length<filas.length) addMx(k);
+      while(reg.rows.length>filas.length) reg.rows[reg.rows.length-1].el.querySelector('.del').click();
+      filas.forEach((f,i)=>{
+        const r=reg.rows[i];
+        reg.sec.campos.forEach((cm,j)=>{ const e=r.el.querySelector('.pf_'+cm.id); if(e) e.value=f.f[j]||''; });
+        reg.sec.items.forEach((it,ii)=>{
+          r.el.querySelectorAll(`input[name="ck_mx${r.gk}_${ii}"]`).forEach(x=>x.checked=(x.value===f.e[ii]));
+          ckSel(`mx${r.gk}_${ii}`);
+        });
+        r.fotos.splice(0,r.fotos.length,...(f.p||[])); r.paint();
+      });
+    });
+    Object.entries(d.v||{}).forEach(([k,val])=>{ const e=document.getElementById(k); if(e&&root.contains(e)) e.value=val; });
+    const marc=new Set((d.c||[]).map(x=>JSON.stringify(x)));
+    root.querySelectorAll('input[type=radio],input[type=checkbox]').forEach(e=>{
+      if(!e.closest('.mx-card')) e.checked=marc.has(JSON.stringify([e.name||e.dataset.key||'', e.value])); });
+    Object.entries(d.fotos||{}).forEach(([k,arr])=>{
+      if(k.startsWith('i_')){ const i=k.slice(2); if(!document.getElementById('ckg_'+i)) return; fotosStore[k]=[...arr]; ckRenderFotos(i); }
+      else{ if(!document.getElementById('dfg_'+k)) return; fotosStore[k]=[...arr]; renderFotosSec(k); }
+    });
+    root.querySelectorAll('.ck-row').forEach(row=>{
+      if(row.closest('.mx-card')) return;
+      const i=row.id.slice(4); ckSel(i);
+      if((document.getElementById('cko_'+i)?.value)||(document.getElementById('ckp_'+i)?.value)||(fotosStore['i_'+i]||[]).length) row.classList.add('open');
+    });
+  },
+  paso(id,n){ const def=DOC_DEFS[id]; docCur=Math.max(0,Math.min(n,def.pasos.length)); },
+  info(id,d){
+    const def=DOC_DEFS[id]; if(!def) return null;
+    return {nombre:def.nombre, codigo:def.codigo, detalle:d.v?.df_proyecto||d.v?.df_area||''};
+  },
+  ancla:()=>document.getElementById('docPages'),
+  reiniciar(id){ buildDoc(id); BR.preparar(id); docStep(0); },
+  olvidar(id){ if(activeDocId===id){ activeDocId=null; document.getElementById('docPages').innerHTML=''; document.getElementById('docSteps').innerHTML=''; } },
+  alListo(){}
+};
+
+/* Retroceso con el botón atrás: paso anterior → listado de origen → menú */
+function ionAtras(){
+  if(mode==='home') return false;
+  if(mode==='doc'){
+    if(docCur>0){ docStep(docCur-1); return 'sigue'; }
+    if(docOrigen==='lstView'){ openLista(); return 'sigue'; }
+    if(docOrigen==='maView'){ openListaMA(); return 'sigue'; }
+  }
+  goHome(); return 'inicio';
+}
+
+/* Fecha local aaaa-mm-dd. toISOString() entrega la fecha UTC: en Chile, de noche, ya es "mañana". */
+function hoyLocal(ts){ const d=ts?new Date(ts):new Date(), p=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()); }
+
+/* ================= BORRADORES (autoguardado en este equipo) =================
+   Guarda en el navegador (IndexedDB) lo digitado en cada formato: un borrador
+   por formato, SIN firmas. Las FOTOS solo se conservan el día en que se toman.
+   El borrador vence a los 15 días sin cambios y se borra cuando el correo al
+   equipo SST se envía bien. Cada app define BRCFG (qué leer/aplicar). */
+const BR = (function(){
+  const APP=BRCFG.app, APPS=['ast','obs'], TTL=15*24*60*60*1000, DBN='ion_sst', ST='borradores';
+  const cache={}, base={}, vacio={}, aviso={}, enviados={}, diaFoto={};
+  let DB=null, timer=null, diaActual=hoyLocal();
+
+  /* ---- almacenamiento ---- */
+  function abrir(){ return new Promise(res=>{
+    let hecho=false; const fin=d=>{ if(!hecho){ hecho=true; res(d); } };
+    try{
+      const r=indexedDB.open(DBN,1);
+      r.onupgradeneeded=()=>{ r.result.createObjectStore(ST,{keyPath:'key'}); };
+      r.onsuccess=()=>fin(r.result); r.onerror=()=>fin(null);
+      setTimeout(()=>fin(null),3000);
+    }catch(e){ fin(null); }
+  }); }
+  /* Respaldo en localStorage si IndexedDB no está disponible */
+  const lsKey=(app,id)=>'ion_br_'+app+'_'+id, lsIdx=app=>'ion_br_idx_'+app;
+  function lsIds(app){ try{ return JSON.parse(LS.getItem(lsIdx(app))||'[]'); }catch(e){ return []; } }
+  function lsPut(r){
+    try{
+      const ids=lsIds(r.app); if(!ids.includes(r.id)) ids.push(r.id);
+      LS.setItem(lsKey(r.app,r.id),JSON.stringify(r)); LS.setItem(lsIdx(r.app),JSON.stringify(ids)); return true;
+    }catch(e){ return false; }
+  }
+  function lsDel(app,id){ try{ LS.removeItem(lsKey(app,id)); LS.setItem(lsIdx(app),JSON.stringify(lsIds(app).filter(x=>x!==id))); }catch(e){} }
+  function lsTodos(app){ return lsIds(app).map(id=>{ try{ return JSON.parse(LS.getItem(lsKey(app,id))); }catch(e){ return null; } }).filter(Boolean); }
+  function dbPut(r){
+    if(!DB) return Promise.resolve(lsPut(r));
+    return new Promise(res=>{ try{
+      const t=DB.transaction(ST,'readwrite'); t.objectStore(ST).put(r);
+      t.oncomplete=()=>res(true); t.onerror=t.onabort=()=>res(false);
+    }catch(e){ res(false); } });
+  }
+  function dbDel(app,id){ lsDel(app,id); if(DB){ try{ DB.transaction(ST,'readwrite').objectStore(ST).delete(app+':'+id); }catch(e){} } }
+  /* Todos los borradores de ambas pestañas */
+  async function dbTodos(){
+    let lista=[];
+    if(DB) lista=await new Promise(res=>{ try{
+      const q=DB.transaction(ST,'readonly').objectStore(ST).getAll();
+      q.onsuccess=()=>res(q.result||[]); q.onerror=()=>res([]);
+    }catch(e){ res([]); } });
+    APPS.forEach(app=>lsTodos(app).forEach(r=>{
+      const i=lista.findIndex(x=>x.key===r.key);
+      if(i>=0 && (lista[i].m||0)>=(r.m||0)){ lsDel(app,r.id); return; }
+      if(i>=0) lista[i]=r; else lista.push(r);
+      if(DB) dbPut(r).then(ok=>{ if(ok) lsDel(app,r.id); });
+    }));
+    return lista.filter(r=>r&&r.data);
+  }
+  const limpio=r=>{ const {json,pendiente,...x}=r; return x; };
+
+  /* ---- fotos: solo se guardan el día en que se toman ---- */
+  const esFoto=v=>typeof v==='string'&&v.startsWith('data:image');
+  const marca=v=>'@img:'+v.length+':'+v.slice(-32);
+  function cadaFoto(o,fn){ JSON.stringify(o,(k,v)=>{ if(esFoto(v)) fn(v); return v; }); }
+  function fotoNueva(v){ diaFoto[marca(v)]=hoyLocal(); }
+  function cargarDias(r){ cadaFoto(r.data,v=>{ const m=marca(v); diaFoto[m]=(r.fd&&r.fd[m])||hoyLocal(r.ts); }); }
+  function diasDe(data){ const o={}; cadaFoto(data,v=>{ const m=marca(v); o[m]=diaFoto[m]; }); return o; }
+  /* Copia de los datos sin las fotos de días anteriores, y cuántas se quitaron */
+  function sinFotosViejas(data){
+    const hoy=hoyLocal(); let n=0;
+    const copia=JSON.parse(JSON.stringify(data),(k,v)=>{
+      if(esFoto(v)){ const m=marca(v); if(!diaFoto[m]) diaFoto[m]=hoy; if(diaFoto[m]<hoy){ n++; return null; } }
+      return Array.isArray(v)?v.filter(x=>x!==null):v; });
+    return {data:copia, n};
+  }
+  /* Quita del almacenamiento las fotos antiguas de un borrador (lo sobrescribe) */
+  function purgar(r){
+    const v=sinFotosViejas(r.data); if(!v.n) return 0;
+    r.data=v.data; r.fd=diasDe(v.data); r.borradas=(r.borradas||0)+v.n; r.m=Date.now();
+    urgBorrar(r.app,r.id); dbPut(limpio(r));
+    return v.n;
+  }
+  /* Revisa ambas pestañas: vence borradores y elimina fotos de días anteriores */
+  async function limpiarTodo(otros){
+    let n=0; Object.values(cache).forEach(r=>{ n+=purgar(r); });
+    const now=Date.now();
+    (otros||await dbTodos()).filter(r=>r.app!==APP).forEach(r=>{
+      if(now-r.ts>TTL){ dbDel(r.app,r.id); return; }
+      cargarDias(r); purgar(r);
+    });
+    return n;
+  }
+  /* Si la app quedó abierta de un día para otro */
+  function revisarDia(){
+    if(hoyLocal()===diaActual) return;
+    diaActual=hoyLocal();
+    limpiarTodo().then(n=>{ if(n){ pintar(); pill('Las fotos de días anteriores ya no quedan guardadas',true); } });
+  }
+
+  /* Copia instantánea (sin las fotos, que ya quedan guardadas al tomarlas) por si la
+     página se cierra o recarga antes de que IndexedDB termine de escribir */
+  const urgKey=(app,id)=>'ion_br_urg_'+app+'_'+id, urgIdx=app=>'ion_br_urgidx_'+app;
+  function urgIds(app){ try{ return JSON.parse(LS.getItem(urgIdx(app))||'[]'); }catch(e){ return []; } }
+  function urgBorrar(app,id){ try{ LS.removeItem(urgKey(app,id)); LS.setItem(urgIdx(app),JSON.stringify(urgIds(app).filter(x=>x!==id))); }catch(e){} }
+  function urgGuardar(){
+    Object.values(cache).filter(r=>r.pendiente).forEach(r=>{ try{
+      LS.setItem(urgKey(APP,r.id),JSON.stringify(limpio(r),(k,v)=>esFoto(v)?marca(v):v));
+      const ids=urgIds(APP); if(!ids.includes(r.id)){ ids.push(r.id); LS.setItem(urgIdx(APP),JSON.stringify(ids)); }
+    }catch(e){} });
+  }
+  function urgRecuperar(){
+    urgIds(APP).forEach(id=>{ try{
+      const raw=LS.getItem(urgKey(APP,id)); urgBorrar(APP,id); if(!raw) return;
+      const old=cache[id], fotosPrevias={};
+      if(old) cadaFoto(old.data,v=>{ fotosPrevias[marca(v)]=v; });
+      const u=JSON.parse(raw,(k,v)=>{
+        if(typeof v==='string'&&v.startsWith('@img:')) return fotosPrevias[v]||null;
+        return Array.isArray(v)?v.filter(x=>x!==null):v; });
+      if(old && (old.m||0)>=u.m) return;
+      cache[id]=u; cargarDias(u); dbPut(u);
+    }catch(e){ console.error(e); } });
+  }
+
+  /* ---- lógica ---- */
+  function foto(id){ const s=BRCFG.leer(id); return s?JSON.stringify(s.data):null; }
+  function borrar(id){ delete cache[id]; urgBorrar(APP,id); dbDel(APP,id); }
+  function guardar(id){
+    if(base[id]===undefined) return;
+    const s=BRCFG.leer(id); if(!s) return;
+    const j=JSON.stringify(s.data);
+    if(j===base[id]){ if(cache[id]){ borrar(id); } return; }
+    const old=cache[id];
+    if(old && old.json===j && old.paso===s.paso) return;
+    const cambio=!old || old.json!==j;
+    const data=sinFotosViejas(s.data).data;
+    const r={key:APP+':'+id, app:APP, id, data, fd:diasDe(data), borradas:old?old.borradas:0, paso:s.paso, ts:cambio?Date.now():old.ts, m:Date.now()};
+    const enCache=Object.assign({json:j,pendiente:true},r); cache[id]=enCache; delete enviados[id];
+    dbPut(r).then(ok=>{
+      if(ok && cache[id]===enCache){ delete enCache.pendiente; urgBorrar(APP,id); }
+      if(cambio) pill(ok?'✓ Borrador guardado':'⚠ No se pudo guardar el borrador',!ok);
+    });
+  }
+  function ya(){ clearTimeout(timer); try{ revisarDia(); BRCFG.activos().forEach(guardar); }catch(e){ console.error(e); } }
+  function tocar(ms){ clearTimeout(timer); timer=setTimeout(ya, ms===undefined?300:ms); }
+  function alSalir(){ ya(); urgGuardar(); }
+  function rebase(id){ base[id]=foto(id); delete enviados[id]; delete aviso[id]; quitarAviso(); }
+  /* Se llama justo después de construir un formato en blanco: toma la referencia y recupera el borrador */
+  function preparar(id){
+    const s=BRCFG.leer(id); if(!s) return;
+    vacio[id]=base[id]=JSON.stringify(s.data); delete enviados[id]; delete aviso[id];
+    const r=cache[id]; if(!r) return;
+    try{ purgar(r); BRCFG.aplicar(id,r.data); BRCFG.paso(id,r.paso||0); r.json=foto(id); aviso[id]={ts:r.ts, borradas:r.borradas}; }
+    catch(e){ console.error(e); toast('⚠ No se pudo recuperar el borrador'); }
+  }
+  function descartar(id){ clearTimeout(timer); borrar(id); delete aviso[id]; delete enviados[id]; delete base[id]; quitarAviso(); }
+  /* Envío correcto: se elimina el borrador (salvo que se haya editado mientras se enviaba) */
+  function enviado(id,antes){
+    const now=foto(id);
+    if(now!==null && now!==antes) return;
+    clearTimeout(timer); borrar(id); delete aviso[id]; enviados[id]=true;
+    if(now!==null) base[id]=now;
+    quitarAviso(); pintar();
+  }
+  function eliminar(id){
+    if(!confirm('¿Eliminar este borrador? No se puede recuperar.')) return;
+    descartar(id); BRCFG.olvidar(id); pintar();
+  }
+  function empezar(id){
+    if(!confirm('¿Borrar lo guardado de este formato y empezar de cero?')) return;
+    descartar(id); BRCFG.reiniciar(id);
+  }
+
+  /* ---- interfaz ---- */
+  const fecha=ts=>{ const d=new Date(ts), p=n=>String(n).padStart(2,'0');
+    return p(d.getDate())+'-'+p(d.getMonth()+1)+'-'+d.getFullYear()+' '+p(d.getHours())+':'+p(d.getMinutes()); };
+  function pill(txt,mal){
+    let e=document.getElementById('brPill');
+    if(!e){ e=document.createElement('div'); e.id='brPill'; document.body.appendChild(e); }
+    e.textContent=txt; e.className=(mal?'mal ':'')+'ver';
+    clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove('ver'), mal?5000:1400);
+  }
+  function quitarAviso(){ const e=document.getElementById('brAviso'); if(e) e.remove(); }
+  function banner(id){
+    quitarAviso(); const a=aviso[id]; if(!a) return;
+    const ancla=BRCFG.ancla(id); if(!ancla) return;
+    const d=document.createElement('div'); d.id='brAviso';
+    d.innerHTML=`<b>↩ Borrador recuperado</b><span>Guardado el ${fecha(a.ts)}. Las firmas no se guardan: deben firmarse de nuevo antes de enviar.${a.borradas?' <strong>Las fotos de días anteriores se eliminaron: vuelva a tomarlas.</strong>':''}</span>
+      <div><button type="button" class="br-ok">Entendido</button><button type="button" class="br-cero">Empezar de cero</button></div>`;
+    ancla.parentNode.insertBefore(d,ancla);
+    d.querySelector('.br-ok').onclick=()=>{ delete aviso[id]; quitarAviso(); };
+    d.querySelector('.br-cero').onclick=()=>empezar(id);
+  }
+  function pintar(){
+    const card=document.getElementById('brCard'); if(!card) return;
+    const lista=Object.values(cache).sort((a,b)=>b.ts-a.ts).map(r=>({r,i:BRCFG.info(r.id,r.data)})).filter(x=>x.i);
+    card.style.display=lista.length?'':'none';
+    document.getElementById('brLista').innerHTML=lista.map(({r,i})=>
+      `<div class="br-item"><div class="br-tx"><b>${esc(i.nombre)}</b><small>${esc(i.codigo)} · ${esc(i.detalle||'Sin proyecto')}<br>Guardado ${fecha(r.ts)}${r.borradas?' · fotos eliminadas':''}</small></div>
+        <div class="br-bt"><button type="button" class="br-seguir" data-id="${esc(r.id)}">Continuar</button><button type="button" class="br-del" data-id="${esc(r.id)}">Eliminar</button></div></div>`).join('');
+    card.querySelectorAll('.br-seguir').forEach(b=>b.onclick=()=>openDoc(b.dataset.id));
+    card.querySelectorAll('.br-del').forEach(b=>b.onclick=()=>eliminar(b.dataset.id));
+  }
+
+  /* ---- montaje ---- */
+  const css=document.createElement('style');
+  css.textContent=`
+  #brCard{border:2px solid #e8a317}
+  .br-item{display:flex; gap:10px; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); padding:10px 0}
+  .br-item:last-child{border-bottom:none}
+  .br-tx{min-width:0; flex:1} .br-tx b{display:block; font-size:14px} .br-tx small{display:block; color:var(--muted); font-size:12px; line-height:1.4; overflow-wrap:anywhere}
+  .br-bt{display:flex; flex-direction:column; gap:6px; flex:0 0 auto}
+  .br-bt button,#brAviso button{font-family:inherit; font-weight:700; font-size:12.5px; border-radius:9px; padding:8px 12px; cursor:pointer}
+  .br-seguir,#brAviso .br-ok{background:var(--ink); color:#fff; border:1px solid var(--ink)}
+  .br-del,#brAviso .br-cero{background:#fff; color:var(--red); border:1px solid var(--line)}
+  #brAviso{margin:10px 12px; background:#fff7e0; border:1px solid #e8a317; border-radius:12px; padding:12px; font-size:13px; line-height:1.4; color:#1a1a1a}
+  #brAviso b{display:block; margin-bottom:2px} #brAviso strong{display:block; margin-top:4px} #brAviso div{display:flex; gap:8px; margin-top:9px; flex-wrap:wrap}
+  #brPill{position:fixed; right:10px; bottom:84px; max-width:80%; z-index:98; background:#1a1a1a; color:#fff; font-size:11.5px; font-weight:700; border-radius:20px; padding:6px 12px; opacity:0; transition:opacity .25s; pointer-events:none}
+  #brPill.ver{opacity:.9} #brPill.mal{background:#c62828}`;
+  document.head.appendChild(css);
+  document.getElementById('homeView').insertAdjacentHTML('afterbegin',
+    '<section class="card" id="brCard" style="display:none"><h2>Borradores en curso</h2><p class="sub">Guardados solo en este celular, por 15 días sin cambios. Las fotos se conservan solo durante el día y las firmas no se guardan.</p><div id="brLista"></div></section>');
+  ['input','change','click'].forEach(ev=>document.addEventListener(ev,e=>{
+    if(e.target.closest && e.target.closest(BRCFG.zonas)) tocar();
+  },true));
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden') alSalir(); else revisarDia(); });
+  window.addEventListener('pagehide',alSalir);
+  setInterval(revisarDia,60000);
+
+  const listo=abrir().then(async d=>{
+    DB=d;
+    const todos=await dbTodos(), now=Date.now();
+    todos.forEach(cargarDias);
+    todos.filter(r=>r.app===APP).forEach(r=>{ cache[r.id]=r; });
+    urgRecuperar();
+    Object.values(cache).forEach(r=>{ if(now-r.ts>TTL) borrar(r.id); });
+    await limpiarTodo(todos);
+    BRCFG.alListo(); pintar();
+  }).catch(e=>console.error(e));
+
+  return {listo, tocar, ya, foto, fotoNueva, preparar, rebase, descartar, enviado, banner, pintar,
+    fueEnviado:id=>!!enviados[id], vacio:id=>vacio[id]};
+})();
+
+/* ================= BOTÓN ATRÁS DEL CELULAR ================= */
+var brGuardia=false;
+function armarAtras(){
+  try{ if(window.parent!==window && typeof window.parent.ionArmar==='function'){ window.parent.ionArmar(); return; } }catch(e){}
+  if(!brGuardia){ try{ history.pushState({ion:1},''); brGuardia=true; }catch(e){} }
+}
+window.addEventListener('popstate',()=>{
+  if(!brGuardia) return;
+  brGuardia=false;
+  const r=ionAtras();
+  if(r==='sigue') armarAtras(); else if(!r) history.back();
+});
 
 goHome();
 </script>
